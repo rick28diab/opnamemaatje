@@ -4,7 +4,7 @@ import Foundation
 func curl(_ url: String) -> String {
   let process = Process()
   process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-  process.arguments = ["-sS", "-m", "5", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}", url]
+  process.arguments = ["-sS", "-m", "5", "-o", "/dev/null", "-w", "%{http_code} %header{location}", url]
   let pipe = Pipe()
   process.standardOutput = pipe
   try! process.run()
