@@ -21,7 +21,7 @@ jobs:
       - run: npm test
   ios:
     needs: check
-    runs-on: macos-15
+    runs-on: macos-26 # Expo SDK 58 vraagt Xcode 26.4 of nieuwer
     timeout-minutes: 60
     env:
       # Geen geheimen: alleen de namen van de sleutel (FlitsMaatje CI) en het team.
@@ -41,10 +41,9 @@ jobs:
           xcodebuild -version
       - name: Archiveren
         run: |
-          set -o pipefail
           xcodebuild archive -workspace ios/OpnameMaatje.xcworkspace -scheme OpnameMaatje \
             -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/app.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" | tail -200
+            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:|failed" "$RUNNER_TEMP/build.log" | sort -u | tail -40; tail -30 "$RUNNER_TEMP/build.log"; exit 1; }
           /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
             "$RUNNER_TEMP/app.xcarchive/Products/Applications/OpnameMaatje.app/Info.plist"
       - name: Apple-sleutel klaarzetten
