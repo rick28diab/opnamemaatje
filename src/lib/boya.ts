@@ -2,10 +2,13 @@
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
 import * as WebBrowser from 'expo-web-browser';
+import Loopback from '../../modules/loopback';
 import { callbackCode, parseRpc, toolPayload } from './pure';
 
 const BASE = 'https://mcp.boyaos.com';
-const REDIRECT = 'nl.readvanes.opnamemaatje:/oauth';
+// Boya staat geen eigen app-adres toe als terugkeeradres, wel localhost (RFC 8252). De app vangt
+// die terugkeer zelf op en stuurt hem door naar dit adres, zodat het inlogscherm sluit.
+const APP_URL = 'nl.readvanes.opnamemaatje:/oauth';
 const SCOPE = 'mcp.boyaos.com:read offline_access';
 const KEY = 'boya.session';
 
@@ -28,38 +31,54 @@ async function token(clientId: string, params: Record<string, string>, oldRefres
     headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
     body: form({ client_id: clientId, resource: BASE, ...params }),
   });
-  if (res.status === 400 || res.status === 401) throw new SignedOut();
-  if (!res.ok) throw new Error(`Inloggen bij Boya mislukt (${res.status})`);
+  if (oldRefresh && (res.status === 400 || res.status === 401)) throw new SignedOut();
+  if (!res.ok) throw new Error(`Inloggen bij Boya mislukt (${res.status}): ${(await res.text()).slice(0, 300)}`);
   const t = await res.json();
   const session = { clientId, accessToken: t.access_token, refreshToken: t.refresh_token ?? oldRefresh, expiresAt: Date.now() + (t.expires_in ?? 3600) * 1000 };
   await SecureStore.setItemAsync(KEY, JSON.stringify(session));
   return session;
 }
 
+/** Meldt de app aan bij Boya en geeft het client-id met het toegestane terugkeeradres. */
+async function register(port: number): Promise<{ clientId: string; redirect: string }> {
+  let problem = '';
+  for (const host of ['localhost', '127.0.0.1']) {
+    const redirect = `http://${host}:${port}/callback`;
+    const res = await fetch(`${BASE}/oauth2/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        client_name: 'OpnameMaatje', redirect_uris: [redirect],
+        grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
+        token_endpoint_auth_method: 'none', scope: SCOPE,
+      }),
+    });
+    if (res.ok) return { clientId: (await res.json()).client_id, redirect };
+    problem = `(${res.status}): ${(await res.text()).slice(0, 300)}`;
+    if (res.status !== 400) break;
+  }
+  throw new Error(`Boya weigert de aanmelding van de app ${problem}`);
+}
+
 /** Geeft false terug als de gebruiker het inlogscherm sluit. */
 export async function signIn(): Promise<boolean> {
-  const reg = await fetch(`${BASE}/oauth2/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      client_name: 'OpnameMaatje', redirect_uris: [REDIRECT], application_type: 'native',
-      grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
-      token_endpoint_auth_method: 'none', scope: SCOPE,
-    }),
-  });
-  if (!reg.ok) throw new Error(`Boya weigert de aanmelding van de app (${reg.status}): ${(await reg.text()).slice(0, 200)}`);
-  const clientId: string = (await reg.json()).client_id;
-  const verifier = random();
-  const state = random();
-  const challenge = b64url(await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }));
-  const url = `${BASE}/oauth2/authorize?${form({
-    response_type: 'code', client_id: clientId, redirect_uri: REDIRECT, scope: SCOPE,
-    state, code_challenge: challenge, code_challenge_method: 'S256', resource: BASE,
-  })}`;
-  const result = await WebBrowser.openAuthSessionAsync(url, REDIRECT);
-  if (result.type !== 'success') return false;
-  await token(clientId, { grant_type: 'authorization_code', code: callbackCode(result.url, state), redirect_uri: REDIRECT, code_verifier: verifier });
-  return true;
+  const port = await Loopback.start(APP_URL);
+  try {
+    const { clientId, redirect } = await register(port);
+    const verifier = random();
+    const state = random();
+    const challenge = b64url(await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }));
+    const url = `${BASE}/oauth2/authorize?${form({
+      response_type: 'code', client_id: clientId, redirect_uri: redirect, scope: SCOPE,
+      state, code_challenge: challenge, code_challenge_method: 'S256', resource: BASE,
+    })}`;
+    const result = await WebBrowser.openAuthSessionAsync(url, APP_URL);
+    if (result.type !== 'success') return false;
+    await token(clientId, { grant_type: 'authorization_code', code: callbackCode(result.url, state), redirect_uri: redirect, code_verifier: verifier });
+    return true;
+  } finally {
+    Loopback.stop().catch(() => {});
+  }
 }
 
 export async function signOut() {
@@ -78,6 +97,7 @@ export class BoyaClient {
   private id = 0;
   private sessionId: string | null = null;
   private ready = false;
+  private endpoint = `${BASE}/mcp`;
 
   private async post(message: object, force = false): Promise<Response> {
     let s = await load();
@@ -91,7 +111,7 @@ export class BoyaClient {
         throw e;
       }
     }
-    const res = await fetch(`${BASE}/mcp`, {
+    const res = await fetch(this.endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
@@ -102,6 +122,8 @@ export class BoyaClient {
     });
     if (res.status === 401 && !force) return this.post(message, true);
     if (res.status === 401) throw new SignedOut();
+    // Boya's eigen documentatie noemt beide adressen.
+    if (res.status === 404 && !this.ready && this.endpoint !== BASE) { this.endpoint = BASE; return this.post(message, force); }
     if (!res.ok) throw new Error(`Boya is niet bereikbaar (${res.status})`);
     return res;
   }
