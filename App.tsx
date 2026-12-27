@@ -130,6 +130,7 @@ function Main() {
   const [notice, setNotice] = useState<string | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
   const [settings, setSettings] = useState(false);
+  const [empty, setEmpty] = useState<string | null>(null);
   const [signingIn, setSigningIn] = useState(false);
   const itemsRef = useRef<Recording[]>([]);
   const aiRef = useRef(defaults);
@@ -156,6 +157,7 @@ function Main() {
     try {
       const result = await sync(itemsRef.current, (list, text) => { show(list); setProgress(text); });
       show(result.items);
+      setEmpty(result.empty ?? null);
       last.current = Date.now();
       let failed = 0;
       if (aiRef.current.auto && aiReady(aiRef.current)) {
@@ -191,7 +193,7 @@ function Main() {
 
   const login = async () => {
     setSigningIn(true);
-    try { if (await signIn()) { setSignedIn(true); refresh(); } } catch (e) { Alert.alert('Inloggen mislukt', message(e)); } finally { setSigningIn(false); }
+    try { if (await signIn()) { setSignedIn(true); setEmpty(null); refresh(); } } catch (e) { Alert.alert('Inloggen mislukt', message(e)); } finally { setSigningIn(false); }
   };
   const ifIdle = (fn: () => void) => (running.current ? Alert.alert('Even wachten', 'De opnames worden nog opgehaald.') : fn());
   const open = items.find((r) => r.id === openId);
@@ -214,7 +216,13 @@ function Main() {
       <FlatList
         data={items} keyExtractor={(r) => r.id} contentContainerStyle={{ padding: 16, gap: 10 }}
         refreshControl={signedIn ? <RefreshControl refreshing={false} onRefresh={refresh} tintColor={c.accent} /> : undefined}
-        ListEmptyComponent={signedIn && !progress ? <Text style={[st.body, { color: c.dim }]}>Nog geen opnames. Open eerst de Boya OS-app, zodat je recorder ze naar je account stuurt. Trek daarna hier omlaag.</Text> : undefined}
+        ListEmptyComponent={signedIn && !progress ? (
+          <View style={{ gap: 12 }}>
+            <Text style={[st.body, { color: c.text }]}>{empty ?? (notice ? 'De opnames konden niet worden opgehaald. De reden staat hierboven.' : 'Nog geen opnames.')}</Text>
+            <Button label="Opnieuw ophalen" onPress={refresh} />
+            <Button quiet busy={signingIn} label="Met ander Boya-account inloggen" onPress={login} />
+          </View>
+        ) : undefined}
         renderItem={({ item }) => (
           <Pressable accessibilityRole="button" onPress={() => setOpenId(item.id)} style={({ pressed }) => [st.card, { backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
             <Text numberOfLines={2} style={[st.h2, { color: c.text }]}>{item.title}</Text>

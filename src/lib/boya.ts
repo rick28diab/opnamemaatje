@@ -72,7 +72,7 @@ export async function signIn(): Promise<boolean> {
       response_type: 'code', client_id: clientId, redirect_uri: redirect, scope: SCOPE,
       state, code_challenge: challenge, code_challenge_method: 'S256', resource: BASE,
     })}`;
-    const result = await WebBrowser.openAuthSessionAsync(url, APP_URL);
+    const result = await WebBrowser.openAuthSessionAsync(url, APP_URL, { preferEphemeralSession: true }); // altijd zelf het account kiezen
     if (result.type !== 'success') return false;
     await token(clientId, { grant_type: 'authorization_code', code: callbackCode(result.url, state), redirect_uri: redirect, code_verifier: verifier });
     return true;

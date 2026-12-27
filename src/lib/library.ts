@@ -49,15 +49,27 @@ async function transcript(client: BoyaClient, id: string): Promise<string> {
   }
 }
 
-export type SyncResult = { items: Recording[]; added: string[]; failed: number };
+export type SyncResult = { items: Recording[]; added: string[]; failed: number; empty?: string };
 
 export async function sync(current: Recording[], onProgress: (items: Recording[], text: string) => void): Promise<SyncResult> {
   const client = new BoyaClient();
   const remote: any[] = [];
   for (let page = 1; ; page++) {
     const r = await client.call('list_recordings', { page, page_size: 100 });
+    if (!Array.isArray(r?.recordings)) throw new Error(`Onverwacht antwoord van Boya: ${JSON.stringify(r).slice(0, 200)}`);
     remote.push(...r.recordings);
     if (!r.recordings.length || remote.length >= r.total) break;
+  }
+  if (!remote.length) {
+    // Leg uit waarom er niets is: een ander account heeft ook geen recorder.
+    const d = await client.call('list_devices');
+    const names = (d?.devices ?? []).map((x: any) => x.deviceName).filter(Boolean).join(', ');
+    return {
+      items: current, added: [], failed: 0,
+      empty: names
+        ? `Dit Boya-account heeft een recorder (${names}), maar Boya's cloud geeft 0 opnames. Open de Boya OS-app en controleer of de opnames naar de cloud zijn gestuurd.`
+        : 'Dit Boya-account heeft geen recorder en geen opnames. Waarschijnlijk is dit een ander account dan in je Boya OS-app. Log in op dezelfde manier als daar (e-mail, Apple of Google).',
+    };
   }
   const byId = new Map(current.map((r) => [r.id, r]));
   const added = remote.filter((r) => !byId.has(r.recordingId)).map((r) => r.recordingId as string);
