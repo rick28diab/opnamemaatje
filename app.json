@@ -1,0 +1,33 @@
+{
+  "expo": {
+    "name": "OpnameMaatje",
+    "slug": "opnamemaatje",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "scheme": "nl.readvanes.opnamemaatje",
+    "platforms": [
+      "ios"
+    ],
+    "ios": {
+      "bundleIdentifier": "nl.readvanes.opnamemaatje",
+      "appleTeamId": "D358S348HY",
+      "supportsTablet": false,
+      "config": {
+        "usesNonExemptEncryption": false
+      }
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-web-browser",
+      "expo-sharing",
+      [
+        "expo-audio",
+        {
+          "microphonePermission": false
+        }
+      ]
+    ]
+  }
+}
