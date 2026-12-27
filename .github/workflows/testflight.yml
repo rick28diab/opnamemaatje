@@ -33,6 +33,8 @@ jobs:
         with: { node-version: 22, cache: npm }
       - run: npm ci
       - run: npx expo prebuild --platform ios --no-install
+      - name: Buildnummer zetten (voor het archief, zodat Apple overal hetzelfde nummer ziet)
+        run: /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" ios/OpnameMaatje/Info.plist
       - run: pod install
         working-directory: ios
       - name: Nieuwste Xcode kiezen
@@ -43,9 +45,7 @@ jobs:
         run: |
           xcodebuild archive -workspace ios/OpnameMaatje.xcworkspace -scheme OpnameMaatje \
             -configuration Release -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/app.xcarchive" \
-            CODE_SIGNING_ALLOWED=NO CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:|failed" "$RUNNER_TEMP/build.log" | sort -u | tail -40; tail -30 "$RUNNER_TEMP/build.log"; exit 1; }
-          /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT" \
-            "$RUNNER_TEMP/app.xcarchive/Products/Applications/OpnameMaatje.app/Info.plist"
+            CODE_SIGNING_ALLOWED=NO > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:|failed" "$RUNNER_TEMP/build.log" | sort -u | tail -40; tail -30 "$RUNNER_TEMP/build.log"; exit 1; }
       - name: Apple-sleutel klaarzetten
         env:
           ASC_API_KEY: ${{ secrets.ASC_API_KEY }}
