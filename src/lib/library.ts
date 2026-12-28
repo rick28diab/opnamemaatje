@@ -5,6 +5,8 @@ import { audioExtension, cleanTranscript, localTime, normalise, type Analysis, t
 export type Recording = {
   id: string; title: string; recordedAt: string; durationSec: number;
   audio?: string; playable?: boolean; transcript?: string; textBy?: 'iphone' | 'boya'; boyaSummary?: string; analysis?: Analysis;
+  /** Kenmerk van de versie die Jarvis heeft; ontbreekt als Jarvis de opname niet kent. */
+  jarvis?: string;
 };
 
 const root = new Directory(Paths.document, 'opnames');

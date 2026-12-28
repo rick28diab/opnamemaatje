@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { audioExtension, callbackCode, cleanTranscript, cost, localTime, mayAutoSave, proposalDate, spentInMonth, parseAnalysis, parseRpc, toolPayload } from '../src/lib/pure.ts';
+import { audioExtension, callbackCode, cleanTranscript, cost, jarvisBody, jarvisSignature, localTime, mayAutoSave, pairCode, proposalDate, spentInMonth, parseAnalysis, parseRpc, toolPayload } from '../src/lib/pure.ts';
 const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
 test('leest JSON en SSE', () => {
@@ -52,4 +52,12 @@ test('alleen op verzoek zelf vastleggen', () => {
   assert.equal(mayAutoSave('events', { title: 'a', date: '2026-12-29' }, now), false);
   assert.equal(mayAutoSave('events', { title: 'a', date: '2026-12-29', asked: true, state: 'skipped' }, now), false);
   assert.equal(parseAnalysis('{"summary":"s","tasks":[{"title":"x","asked":true},{"title":"y","asked":"ja"}]}').tasks.filter((t) => t.asked).length, 1);
+});
+test('Jarvis', () => {
+  const r = { title: 'T', recordedAt: '2026-12-27T10:00:00', durationSec: 60, transcript: 'Hallo', analysis: { summary: 's', tasks: [{ title: 'Bellen', date: '2026-12-29', time: '10:00' }], events: [{ title: 'Tandarts' }], notes: ['n'] } };
+  assert.deepEqual(jarvisBody(r).points, ['Taak: Bellen (2026-12-29 10:00)', 'Afspraak: Tandarts', 'n']);
+  assert.equal(jarvisSignature(r), jarvisSignature(structuredClone(r)));
+  assert.notEqual(jarvisSignature(r), jarvisSignature({ ...r, transcript: 'Hallo!' }));
+  assert.equal(pairCode(' abcd-2345 '), 'ABCD2345');
+  assert.throws(() => pairCode('abc'));
 });

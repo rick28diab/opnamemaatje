@@ -7,7 +7,8 @@ import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-au
 import { isSignedIn, openBoyaLogin, signIn, signOut } from './src/lib/boya';
 import Transcriber from './modules/transcriber';
 import { saveEvent, saveTask } from './src/lib/capture';
-import { mayAutoSave, models, proposalDate, spentInMonth, type Model, type Proposal, type Spend } from './src/lib/pure';
+import { jarvisDefaults, jarvisIds, loadJarvis, pairJarvis, removeFromJarvis, sendToJarvis, unpairJarvis, type JarvisSettings } from './src/lib/jarvis';
+import { jarvisSignature, mayAutoSave, models, proposalDate, spentInMonth, type Model, type Proposal, type Spend } from './src/lib/pure';
 import { audioFile, deleteAll, loadLibrary, loadSpend, saveLibrary, saveSpend, sync, type Recording } from './src/lib/library';
 import { aiReady, analyse, defaults, loadAi, saveAi, type AiSettings } from './src/lib/ai';
 
@@ -99,10 +100,11 @@ function Proposals({ list, onDone, onClose }: { list: Open[]; onDone: (o: Open, 
   );
 }
 
-function Detail({ item, ai, onClose, onAnalyse, onTranscribe }: { item: Recording; ai: AiSettings; onClose: () => void; onAnalyse: (r: Recording) => Promise<void>; onTranscribe: (r: Recording) => Promise<void> }) {
+function Detail({ item, ai, jarvis, onJarvis, onClose, onAnalyse, onTranscribe }: { item: Recording; ai: AiSettings; jarvis: boolean; onJarvis: (r: Recording, send: boolean) => Promise<void>; onClose: () => void; onAnalyse: (r: Recording) => Promise<void>; onTranscribe: (r: Recording) => Promise<void> }) {
   const c = useTheme();
   const [busy, setBusy] = useState(false);
   const [writing, setWriting] = useState(false);
+  const [sending, setSending] = useState(false);
   const file = audioFile(item);
   const a = item.analysis;
   const body = [st.body, { color: c.text }];
@@ -111,6 +113,12 @@ function Detail({ item, ai, onClose, onAnalyse, onTranscribe }: { item: Recordin
     setBusy(true);
     try { await onAnalyse(item); } catch (e) { Alert.alert('Analyse mislukt', message(e)); } finally { setBusy(false); }
   };
+  const share = async (send: boolean) => {
+    if (!jarvis) return Alert.alert('Jarvis nog niet gekoppeld', 'Vul bij Instellingen de koppelcode van je server in.');
+    setSending(true);
+    try { await onJarvis(item, send); } catch (e) { Alert.alert(send ? 'Versturen mislukt' : 'Verwijderen mislukt', message(e)); } finally { setSending(false); }
+  };
+  const changed = item.jarvis !== undefined && item.jarvis !== jarvisSignature(item);
   const write = async () => {
     setWriting(true);
     try { await onTranscribe(item); } catch (e) { Alert.alert('Uitschrijven mislukt', message(e)); } finally { setWriting(false); }
@@ -133,6 +141,11 @@ function Detail({ item, ai, onClose, onAnalyse, onTranscribe }: { item: Recordin
         </>}
         {item.transcript ? <Button busy={busy} quiet={!!a} label={a ? 'Opnieuw analyseren' : 'Analyseren'} onPress={run} /> : <Text style={body}>Analyseren kan zodra er tekst is.</Text>}
       </Section>
+      <Section title="Jarvis">
+        <Text style={body}>{!item.transcript ? 'Versturen kan zodra er tekst is.' : item.jarvis === undefined ? 'Jarvis kent deze opname nog niet. Alleen de tekst en de analyse gaan mee, geen audio.' : changed ? 'Jarvis heeft een oudere versie van deze opname.' : 'Jarvis kent deze opname. Je kunt hem er vragen over stellen.'}</Text>
+        {!!item.transcript && (item.jarvis === undefined || changed) && <Button busy={sending} label={changed ? 'Bijwerken in Jarvis' : 'Naar Jarvis'} onPress={() => share(true)} />}
+        {item.jarvis !== undefined && <Button quiet busy={sending} label="Uit Jarvis verwijderen" onPress={() => share(false)} />}
+      </Section>
       {ai.text === 'boya' && item.boyaSummary && <Section title="Samenvatting van Boya"><Text selectable style={body}>{item.boyaSummary}</Text></Section>}
       <Section title="Tekst">
         <Text selectable style={body}>{item.transcript || (item.textBy ? 'Er is geen spraak herkend.' : 'Deze opname is nog niet uitgeschreven.')}</Text>
@@ -143,7 +156,33 @@ function Detail({ item, ai, onClose, onAnalyse, onTranscribe }: { item: Recordin
   );
 }
 
-function Settings({ ai, spent, onSave, onClose, onSignOut, onWipe }: { ai: AiSettings; spent: number; onSave: (s: AiSettings) => Promise<void>; onClose: () => void; onSignOut: () => void; onWipe: () => void }) {
+function JarvisSection({ jarvis, onChange }: { jarvis: JarvisSettings; onChange: (s: JarvisSettings) => void }) {
+  const c = useTheme();
+  const [url, setUrl] = useState(jarvis.url);
+  const [code, setCode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const props = { autoCorrect: false, placeholderTextColor: c.dim, style: [st.input, { color: c.text, borderColor: c.line, backgroundColor: c.bg }] } as const;
+  const run = async (fn: () => Promise<JarvisSettings>) => {
+    setBusy(true);
+    try { onChange(await fn()); setCode(''); } catch (e) { Alert.alert('Koppelen mislukt', message(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Section title="Jarvis">
+      {jarvis.token ? <>
+        <Text style={[st.body, { color: c.text }]}>Gekoppeld met {jarvis.url.replace('https://', '')}. Je kiest per opname of die naar Jarvis gaat.</Text>
+        <Button quiet busy={busy} label="Ontkoppelen" onPress={() => run(() => unpairJarvis(jarvis))} />
+      </> : <>
+        <Text style={[st.body, { color: c.text }]}>Vul de koppelcode in die het installatiescript op je server laat zien.</Text>
+        <TextInput {...props} accessibilityLabel="Adres van Jarvis" autoCapitalize="none" keyboardType="url" value={url} onChangeText={setUrl} />
+        <TextInput {...props} accessibilityLabel="Koppelcode" autoCapitalize="characters" placeholder="Koppelcode, bijvoorbeeld ABCD-2345" value={code} onChangeText={setCode} />
+        <Button busy={busy} label="Koppelen" onPress={() => run(() => pairJarvis(url, code))} />
+      </>}
+      <Text style={{ color: c.dim }}>Opslaan en zoeken gebeurt op je eigen server. Stel je Jarvis een vraag, dan gaan de passende stukjes tekst mee naar de AI-dienst die Jarvis gebruikt.</Text>
+    </Section>
+  );
+}
+
+function Settings({ ai, spent, jarvis, onJarvis, onSave, onClose, onSignOut, onWipe }: { ai: AiSettings; spent: number; jarvis: JarvisSettings; onJarvis: (s: JarvisSettings) => void; onSave: (s: AiSettings) => Promise<void>; onClose: () => void; onSignOut: () => void; onWipe: () => void }) {
   const c = useTheme();
   const [s, setS] = useState(ai);
   const [limit, setLimit] = useState(String(ai.budget).replace('.', ','));
@@ -189,6 +228,7 @@ function Settings({ ai, spent, onSave, onClose, onSignOut, onWipe }: { ai: AiSet
           <Text style={{ color: c.dim }}>Bij een analyse gaat de tekst van de opname naar {s.mode === 'claude' ? 'Anthropic' : 'jouw server'}. De sleutel staat in de sleutelhanger van deze iPhone.</Text>
         </Section>
         <Button label="Opslaan" onPress={save} />
+        <JarvisSection jarvis={jarvis} onChange={onJarvis} />
         <Section title="Boya en opslag">
           <Button quiet label="Uitloggen bij Boya" onPress={onSignOut} />
           <Button quiet label="Opnames van deze iPhone wissen" onPress={onWipe} />
@@ -212,6 +252,8 @@ function Main() {
   const [switching, setSwitching] = useState(false);
   const [spend, setSpend] = useState<Spend[]>([]);
   const [asking, setAsking] = useState(false);
+  const [jarvis, setJarvis] = useState(jarvisDefaults);
+  const jarvisRef = useRef(jarvisDefaults);
   const spendRef = useRef<Spend[]>([]);
   const itemsRef = useRef<Recording[]>([]);
   const aiRef = useRef(defaults);
@@ -276,6 +318,18 @@ function Main() {
     change(o.r.id, (x) => { if (x.analysis) x.analysis[o.kind][o.index] = p; }).catch((e) => Alert.alert('Opslaan mislukt', message(e)));
   };
 
+  const linkJarvis = (s: JarvisSettings) => { jarvisRef.current = s; setJarvis(s); };
+  const toJarvis = async (r: Recording, send: boolean) => {
+    const signature = send ? await sendToJarvis(jarvisRef.current, r) : (await removeFromJarvis(jarvisRef.current, r.id), undefined);
+    await change(r.id, (x) => { x.jarvis = signature; });
+  };
+  // Na wissen of opnieuw installeren weet alleen Jarvis nog welke opnames hij heeft.
+  const checkJarvis = useCallback(async () => {
+    if (!jarvisRef.current.token) return;
+    const known = await jarvisIds(jarvisRef.current);
+    for (const r of itemsRef.current) if (known.has(r.id) !== (r.jarvis !== undefined)) await change(r.id, (x) => { x.jarvis = known.has(r.id) ? '' : undefined; });
+  }, [change]);
+
   const refresh = useCallback(async () => {
     if (running.current || !(await isSignedIn())) return;
     running.current = true;
@@ -286,6 +340,7 @@ function Main() {
       show(result.items);
       setEmpty(result.empty ?? null);
       last.current = Date.now();
+      checkJarvis().catch(() => {});
       const fresh = new Set(result.added);
       const problems = new Set<string>();
       if (aiRef.current.text === 'iphone') {
@@ -313,13 +368,14 @@ function Main() {
       running.current = false;
       setProgress(null);
     }
-  }, [runAnalysis, runTranscribe]);
+  }, [checkJarvis, runAnalysis, runTranscribe]);
 
   useEffect(() => {
     (async () => {
       setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
       try {
-        const [lib, a, log] = await Promise.all([loadLibrary(), loadAi(), loadSpend()]);
+        const [lib, a, log, j] = await Promise.all([loadLibrary(), loadAi(), loadSpend(), loadJarvis()]);
+        jarvisRef.current = j; setJarvis(j);
         spendRef.current = log; setSpend(log);
         aiRef.current = a; setAi(a); show(lib);
       } catch (e) { setNotice(message(e)); }
@@ -374,20 +430,20 @@ function Main() {
         renderItem={({ item }) => (
           <Pressable accessibilityRole="button" onPress={() => setOpenId(item.id)} style={({ pressed }) => [st.card, { backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
             <Text numberOfLines={2} style={[st.h2, { color: c.text }]}>{item.title}</Text>
-            <Text style={{ color: c.dim }}>{date(item.recordedAt)} · {clock(item.durationSec)}{item.analysis ? ' · geanalyseerd' : item.transcript ? ' · uitgeschreven' : ''}</Text>
+            <Text style={{ color: c.dim }}>{date(item.recordedAt)} · {clock(item.durationSec)}{item.analysis ? ' · geanalyseerd' : item.transcript ? ' · uitgeschreven' : ''}{item.jarvis !== undefined ? ' · in Jarvis' : ''}</Text>
           </Pressable>
         )} />
       <Modal visible={!!open} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenId(null)}>
-        {open && <Detail item={open} ai={ai} onClose={() => setOpenId(null)} onAnalyse={analyseAndAsk} onTranscribe={runTranscribe} />}
+        {open && <Detail item={open} ai={ai} jarvis={!!jarvis.token} onJarvis={toJarvis} onClose={() => setOpenId(null)} onAnalyse={analyseAndAsk} onTranscribe={runTranscribe} />}
       </Modal>
       <Modal visible={asking} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setAsking(false)}>
         {asking && <Proposals list={todo} onDone={decide} onClose={() => setAsking(false)} />}
       </Modal>
       <Modal visible={settings} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setSettings(false)}>
-        {settings && <Settings ai={ai} spent={spentInMonth(spend)} onClose={() => setSettings(false)}
+        {settings && <Settings ai={ai} spent={spentInMonth(spend)} jarvis={jarvis} onJarvis={linkJarvis} onClose={() => setSettings(false)}
           onSave={async (s) => { await saveAi(s); aiRef.current = s; setAi(s); }}
           onSignOut={() => ifIdle(() => { signOut().catch(() => {}).finally(() => { setSignedIn(false); setSettings(false); }); })}
-          onWipe={() => ifIdle(() => Alert.alert('Opnames wissen?', 'De audio, teksten en analyses verdwijnen van deze iPhone. Bij Boya blijft alles staan.', [
+          onWipe={() => ifIdle(() => Alert.alert('Opnames wissen?', 'De audio, teksten en analyses verdwijnen van deze iPhone. Bij Boya en in Jarvis blijft alles staan.', [
             { text: 'Annuleren', style: 'cancel' },
             { text: 'Wissen', style: 'destructive', onPress: () => { try { deleteAll(); show([]); setSettings(false); } catch (e) { Alert.alert('Wissen mislukt', message(e)); } } },
           ]))} />}

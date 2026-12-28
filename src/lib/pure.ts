@@ -125,3 +125,26 @@ export const cleanTranscript = (t: string) =>
 
 /** Boya plakt +08:00 achter de lokale opnametijd; zonder dat achtervoegsel klopt de klok. */
 export const localTime = (t: string) => t.replace(/(Z|[+-]\d\d:\d\d)$/, '');
+
+type ForJarvis = { title: string; recordedAt: string; durationSec: number; transcript?: string; analysis?: Analysis };
+/** Wat Jarvis van een opname krijgt: tekst en analyse, geen audio. */
+export function jarvisBody(r: ForJarvis) {
+  const a = r.analysis;
+  const planned = (label: string, p: Proposal) => `${label}: ${p.title}${p.date ? ` (${p.date}${p.time ? ` ${p.time}` : ''})` : ''}`;
+  return {
+    title: r.title, recorded_at: r.recordedAt, duration_sec: r.durationSec, transcript: r.transcript ?? '', summary: a?.summary ?? '',
+    points: a ? [...a.tasks.map((p) => planned('Taak', p)), ...a.events.map((p) => planned('Afspraak', p)), ...a.notes] : [],
+  };
+}
+/** Kort kenmerk om te zien of de opname is veranderd sinds hij naar Jarvis ging. */
+export function jarvisSignature(r: ForJarvis): string {
+  const s = JSON.stringify(jarvisBody(r));
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = (h * 33 + s.charCodeAt(i)) >>> 0;
+  return `${s.length}-${h.toString(36)}`;
+}
+export function pairCode(raw: string): string {
+  const c = raw.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (c.length !== 8) throw new Error('Een koppelcode heeft 8 tekens.');
+  return c;
+}
