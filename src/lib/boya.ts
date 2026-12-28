@@ -1,7 +1,7 @@
 // Boya OS via de officiele, alleen-lezen MCP-server (OAuth 2.0 + PKCE).
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
-import { Linking } from 'react-native';
+import { AppState, Linking } from 'react-native';
 import Loopback from '../../modules/loopback';
 import { callbackCode, parseRpc, toolPayload } from './pure';
 
@@ -107,6 +107,24 @@ export async function signOut() {
   }
 }
 
+const pause = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+/** iOS verbreekt verbindingen als de app naar de achtergrond gaat; wacht dan tot de app terug is. */
+async function whenActive() {
+  while (AppState.currentState !== 'active') await pause(300);
+}
+
+/** Alleen voor leesverzoeken: die kunnen zonder gevolgen opnieuw. */
+async function fetchAgain(url: string, init: RequestInit): Promise<Response> {
+  for (let tries = 1; ; tries++) {
+    await whenActive();
+    try { return await fetch(url, init); } catch {
+      if (tries === 3) throw new Error('Geen verbinding met Boya. Controleer je internet en probeer het opnieuw.');
+      await pause(1000 * tries);
+    }
+  }
+}
+
 /** Een verbinding per synchronisatie; vernieuwt het token zelf. */
 export class BoyaClient {
   private id = 0;
@@ -126,7 +144,7 @@ export class BoyaClient {
         throw e;
       }
     }
-    const res = await fetch(this.endpoint, {
+    const res = await fetchAgain(this.endpoint, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json', Accept: 'application/json, text/event-stream',
