@@ -5,7 +5,10 @@ import { StatusBar } from 'expo-status-bar';
 import * as Sharing from 'expo-sharing';
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
 import { isSignedIn, openBoyaLogin, signIn, signOut } from './src/lib/boya';
-import { audioFile, deleteAll, loadLibrary, saveLibrary, sync, type Recording } from './src/lib/library';
+import Transcriber from './modules/transcriber';
+import { saveEvent, saveTask } from './src/lib/capture';
+import { models, proposalDate, spentInMonth, type Model, type Proposal, type Spend } from './src/lib/pure';
+import { audioFile, deleteAll, loadLibrary, loadSpend, saveLibrary, saveSpend, sync, type Recording } from './src/lib/library';
 import { aiReady, analyse, defaults, loadAi, saveAi, type AiSettings } from './src/lib/ai';
 
 const light = { bg: '#F4F5F2', card: '#FFFFFF', text: '#18211D', dim: '#5C6862', accent: '#0B6B4F', on: '#FFFFFF', line: '#DDE2DE' };
@@ -13,6 +16,17 @@ const dark: typeof light = { bg: '#101412', card: '#1B211E', text: '#EEF2EF', di
 const useTheme = () => (useColorScheme() === 'dark' ? dark : light);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const money = (usd: number) => `$${usd.toFixed(usd > 0 && usd < 0.1 ? 3 : 2).replace('.', ',')}`;
+const when = (p: Proposal) => {
+  const d = proposalDate(p);
+  return d ? d.toLocaleString('nl-NL', { weekday: 'long', day: 'numeric', month: 'long', ...(p.time && { hour: '2-digit', minute: '2-digit' }) }) : '';
+};
+const line = (p: Proposal) => `• ${p.title}${p.date ? `, ${when(p)}` : ''}${p.state === 'saved' ? ' (vastgelegd)' : ''}`;
+type Kind = 'tasks' | 'events';
+const openProposals = (items: Recording[]) => items.flatMap((r) => (['tasks', 'events'] as Kind[]).flatMap((kind) =>
+  (r.analysis?.[kind] ?? []).flatMap((p, index) => (p.state ? [] : [{ r, kind, index, p }]))));
+type Open = ReturnType<typeof openProposals>[number];
+
 const date = (d: string) => new Date(d).toLocaleString('nl-NL', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
 function Button({ label, onPress, busy, quiet }: { label: string; onPress: () => void; busy?: boolean; quiet?: boolean }) {
@@ -47,9 +61,47 @@ function Player({ uri }: { uri: string }) {
   );
 }
 
-function Detail({ item, ai, onClose, onAnalyse }: { item: Recording; ai: AiSettings; onClose: () => void; onAnalyse: (r: Recording) => Promise<void> }) {
+function ProposalCard({ o, onDone }: { o: Open; onDone: (o: Open, p: Proposal) => void }) {
+  const c = useTheme();
+  const [title, setTitle] = useState(o.p.title);
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    const p = { ...o.p, title: title.trim() || o.p.title };
+    setBusy(true);
+    try {
+      if (o.kind === 'tasks') await saveTask(p, o.r.title);
+      else if (!(await saveEvent(p, o.r.title))) return;
+      onDone(o, { ...p, state: 'saved' });
+    } catch (e) { Alert.alert('Vastleggen mislukt', message(e)); } finally { setBusy(false); }
+  };
+  return (
+    <View style={[st.card, { backgroundColor: c.card }]}>
+      <Text style={{ color: c.dim }}>{o.kind === 'tasks' ? 'Taak' : 'Afspraak'} uit {o.r.title}</Text>
+      <TextInput accessibilityLabel="Titel" multiline value={title} onChangeText={setTitle} style={[st.input, { color: c.text, borderColor: c.line, backgroundColor: c.bg }]} />
+      <Text style={{ color: c.text }}>{when(o.p) || (o.kind === 'tasks' ? 'Zonder datum' : 'Geen datum genoemd, kies die in het agendascherm')}</Text>
+      <Button busy={busy} label={o.kind === 'tasks' ? 'In Herinneringen zetten' : 'In Agenda zetten'} onPress={save} />
+      <Button quiet label="Overslaan" onPress={() => onDone(o, { ...o.p, state: 'skipped' })} />
+    </View>
+  );
+}
+
+function Proposals({ list, onDone, onClose }: { list: Open[]; onDone: (o: Open, p: Proposal) => void; onClose: () => void }) {
+  const c = useTheme();
+  return (
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: c.bg }}>
+      <ScrollView contentContainerStyle={st.page} keyboardShouldPersistTaps="handled">
+        <Pressable accessibilityRole="button" onPress={onClose} hitSlop={12}><Text style={[st.link, { color: c.accent }]}>{list.length ? 'Later' : 'Klaar'}</Text></Pressable>
+        <Text style={[st.h1, { color: c.text }]}>{list.length ? 'Zal ik dit vastleggen?' : 'Alles is doorgenomen'}</Text>
+        {list.map((o) => <ProposalCard key={`${o.r.id}-${o.kind}-${o.index}`} o={o} onDone={onDone} />)}
+      </ScrollView>
+    </KeyboardAvoidingView>
+  );
+}
+
+function Detail({ item, ai, onClose, onAnalyse, onTranscribe }: { item: Recording; ai: AiSettings; onClose: () => void; onAnalyse: (r: Recording) => Promise<void>; onTranscribe: (r: Recording) => Promise<void> }) {
   const c = useTheme();
   const [busy, setBusy] = useState(false);
+  const [writing, setWriting] = useState(false);
   const file = audioFile(item);
   const a = item.analysis;
   const body = [st.body, { color: c.text }];
@@ -57,6 +109,10 @@ function Detail({ item, ai, onClose, onAnalyse }: { item: Recording; ai: AiSetti
     if (!aiReady(ai)) return Alert.alert('AI nog niet ingesteld', 'Vul bij Instellingen je Claude API-sleutel of eigen AI-server in.');
     setBusy(true);
     try { await onAnalyse(item); } catch (e) { Alert.alert('Analyse mislukt', message(e)); } finally { setBusy(false); }
+  };
+  const write = async () => {
+    setWriting(true);
+    try { await onTranscribe(item); } catch (e) { Alert.alert('Uitschrijven mislukt', message(e)); } finally { setWriting(false); }
   };
   return (
     <ScrollView style={{ backgroundColor: c.bg }} contentContainerStyle={st.page}>
@@ -70,33 +126,49 @@ function Detail({ item, ai, onClose, onAnalyse }: { item: Recording; ai: AiSetti
       <Section title="Jouw AI">
         {a && <>
           <Text selectable style={body}>{a.summary}</Text>
-          {a.tasks.length > 0 && <Text selectable style={body}>{'Taken\n' + a.tasks.map((t) => `• ${t}`).join('\n')}</Text>}
-          {a.events.length > 0 && <Text selectable style={body}>{'Agenda\n' + a.events.map((e) => `• ${e.title}${e.when ? `, ${e.when}` : ''}`).join('\n')}</Text>}
+          {a.tasks.length > 0 && <Text selectable style={body}>{'Taken\n' + a.tasks.map(line).join('\n')}</Text>}
+          {a.events.length > 0 && <Text selectable style={body}>{'Agenda\n' + a.events.map(line).join('\n')}</Text>}
           {a.notes.length > 0 && <Text selectable style={body}>{'Notities\n' + a.notes.map((n) => `• ${n}`).join('\n')}</Text>}
         </>}
         {item.transcript ? <Button busy={busy} quiet={!!a} label={a ? 'Opnieuw analyseren' : 'Analyseren'} onPress={run} /> : <Text style={body}>Analyseren kan zodra er tekst is.</Text>}
       </Section>
-      {item.boyaSummary && <Section title="Samenvatting van Boya"><Text selectable style={body}>{item.boyaSummary}</Text></Section>}
-      <Section title="Tekst"><Text selectable style={body}>{item.transcript || 'Boya heeft voor deze opname nog geen tekst.'}</Text></Section>
+      {ai.text === 'boya' && item.boyaSummary && <Section title="Samenvatting van Boya"><Text selectable style={body}>{item.boyaSummary}</Text></Section>}
+      <Section title="Tekst">
+        <Text selectable style={body}>{item.transcript || (item.textBy ? 'Er is geen spraak herkend.' : 'Deze opname is nog niet uitgeschreven.')}</Text>
+        {item.textBy && <Text style={{ color: c.dim }}>{item.textBy === 'iphone' ? 'Uitgeschreven op deze iPhone, gratis.' : 'Uitgeschreven door Boya.'}</Text>}
+        {file && item.playable && <Button quiet busy={writing} label={item.textBy ? 'Opnieuw uitschrijven op deze iPhone' : 'Uitschrijven op deze iPhone'} onPress={write} />}
+      </Section>
     </ScrollView>
   );
 }
 
-function Settings({ ai, onSave, onClose, onSignOut, onWipe }: { ai: AiSettings; onSave: (s: AiSettings) => Promise<void>; onClose: () => void; onSignOut: () => void; onWipe: () => void }) {
+function Settings({ ai, spent, onSave, onClose, onSignOut, onWipe }: { ai: AiSettings; spent: number; onSave: (s: AiSettings) => Promise<void>; onClose: () => void; onSignOut: () => void; onWipe: () => void }) {
   const c = useTheme();
   const [s, setS] = useState(ai);
+  const [limit, setLimit] = useState(String(ai.budget).replace('.', ','));
   const set = (p: Partial<AiSettings>) => setS({ ...s, ...p });
   const field = [st.input, { color: c.text, borderColor: c.line, backgroundColor: c.bg }];
   const props = { autoCapitalize: 'none', autoCorrect: false, placeholderTextColor: c.dim, style: field } as const;
   const save = async () => {
     if (s.mode === 'server' && !s.url.startsWith('https://')) return Alert.alert('Controleer het adres', 'Het serveradres moet met https:// beginnen.');
-    try { await onSave(s); onClose(); } catch (e) { Alert.alert('Opslaan mislukt', message(e)); }
+    const budget = Number(limit.replace(',', '.'));
+    if (!limit.trim() || !Number.isFinite(budget) || budget < 0) return Alert.alert('Controleer de maandlimiet', 'Vul een bedrag in dollars in, bijvoorbeeld 2.');
+    try { await onSave({ ...s, budget }); onClose(); } catch (e) { Alert.alert('Opslaan mislukt', message(e)); }
   };
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, backgroundColor: c.bg }}>
       <ScrollView contentContainerStyle={st.page} keyboardShouldPersistTaps="handled">
         <Pressable accessibilityRole="button" onPress={onClose} hitSlop={12}><Text style={[st.link, { color: c.accent }]}>Annuleren</Text></Pressable>
         <Text style={[st.h1, { color: c.text }]}>Instellingen</Text>
+        <Section title="Kosten">
+          <Text style={[st.body, { color: c.text }]}>Deze maand {money(spent)} uitgegeven aan analyses met Claude, berekend uit de gebruikte tokens. Uitschrijven op je iPhone is gratis.</Text>
+          <Text style={{ color: c.dim }}>Maandlimiet in dollars. Daarna analyseert de app niets meer tot de volgende maand.</Text>
+          <TextInput {...props} accessibilityLabel="Maandlimiet in dollars" keyboardType="decimal-pad" value={limit} onChangeText={setLimit} />
+        </Section>
+        <Section title="Tekst maken">
+          <Button quiet={s.text !== 'iphone'} label="Op deze iPhone, gratis" onPress={() => set({ text: 'iphone' })} />
+          <Button quiet={s.text !== 'boya'} label="Tekst van Boya gebruiken" onPress={() => set({ text: 'boya' })} />
+        </Section>
         <Section title="Jouw AI">
           <View style={{ flexDirection: 'row', gap: 8 }}>
             <View style={{ flex: 1 }}><Button quiet={s.mode !== 'claude'} label="Claude" onPress={() => s.mode !== 'claude' && set({ mode: 'claude', secret: '' })} /></View>
@@ -104,14 +176,14 @@ function Settings({ ai, onSave, onClose, onSignOut, onWipe }: { ai: AiSettings; 
           </View>
           {s.mode === 'server' && <TextInput {...props} accessibilityLabel="Serveradres" keyboardType="url" placeholder="https://jouwserver.nl/analyse" value={s.url} onChangeText={(url) => set({ url: url.trim() })} />}
           <TextInput {...props} accessibilityLabel="Sleutel" secureTextEntry placeholder={s.mode === 'claude' ? 'Claude API-sleutel' : 'Toegangssleutel (als je server die vraagt)'} value={s.secret} onChangeText={(v) => set({ secret: v.trim() })} />
-          {s.mode === 'claude' && <TextInput {...props} accessibilityLabel="Model" placeholder={defaults.model} value={s.model} onChangeText={(model) => set({ model: model.trim() })} />}
+          {s.mode === 'claude' && (Object.keys(models) as Model[]).map((m) => <Button key={m} quiet={s.model !== m} label={models[m].label} onPress={() => set({ model: m })} />)}
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
             <Text style={[st.body, { color: c.text, flex: 1 }]}>Nieuwe opnames meteen analyseren</Text>
             <Switch accessibilityLabel="Nieuwe opnames meteen analyseren" value={s.auto} onValueChange={(auto) => set({ auto })} trackColor={{ true: c.accent }} />
           </View>
           <Text style={{ color: c.dim }}>Bij een analyse gaat de tekst van de opname naar {s.mode === 'claude' ? 'Anthropic' : 'jouw server'}. De sleutel staat in de sleutelhanger van deze iPhone.</Text>
-          <Button label="Opslaan" onPress={save} />
         </Section>
+        <Button label="Opslaan" onPress={save} />
         <Section title="Boya en opslag">
           <Button quiet label="Uitloggen bij Boya" onPress={onSignOut} />
           <Button quiet label="Opnames van deze iPhone wissen" onPress={onWipe} />
@@ -133,6 +205,9 @@ function Main() {
   const [empty, setEmpty] = useState<string | null>(null);
   const [waiting, setWaiting] = useState(false);
   const [switching, setSwitching] = useState(false);
+  const [spend, setSpend] = useState<Spend[]>([]);
+  const [asking, setAsking] = useState(false);
+  const spendRef = useRef<Spend[]>([]);
   const itemsRef = useRef<Recording[]>([]);
   const aiRef = useRef(defaults);
   const running = useRef(false);
@@ -140,15 +215,44 @@ function Main() {
 
   const show = (next: Recording[]) => { itemsRef.current = next; setItems([...next]); };
 
-  const runAnalysis = useCallback(async (r: Recording) => {
-    const analysis = await analyse(r, aiRef.current);
-    // Zoek opnieuw op: de lijst kan tijdens de analyse vernieuwd zijn.
-    const target = itemsRef.current.find((x) => x.id === r.id);
+  // Zoek steeds opnieuw op: de lijst kan intussen vernieuwd zijn.
+  const change = useCallback(async (id: string, fn: (r: Recording) => void) => {
+    const target = itemsRef.current.find((x) => x.id === id);
     if (!target) return;
-    target.analysis = analysis;
+    fn(target);
     show(itemsRef.current);
     await saveLibrary(itemsRef.current);
   }, []);
+
+  const runAnalysis = useCallback(async (r: Recording) => {
+    const s = aiRef.current;
+    if (s.mode === 'claude' && spentInMonth(spendRef.current) >= s.budget) throw new Error(`Je maandlimiet van ${money(s.budget)} is bereikt. Je kunt die verhogen bij Instellingen.`);
+    const analysis = await analyse(r, s, (usd) => {
+      spendRef.current = [...spendRef.current, { at: new Date().toISOString(), usd }];
+      setSpend(spendRef.current);
+      saveSpend(spendRef.current).catch(() => {});
+    });
+    await change(r.id, (x) => {
+      // Wat je al hebt vastgelegd of overgeslagen, wordt niet nog eens gevraagd.
+      for (const kind of ['tasks', 'events'] as Kind[]) for (const p of analysis[kind]) p.state = x.analysis?.[kind].find((q) => q.title === p.title)?.state;
+      x.analysis = analysis;
+    });
+  }, [change]);
+
+  const runTranscribe = useCallback(async (r: Recording) => {
+    const file = audioFile(r);
+    if (!file) throw new Error('De audio is nog niet gedownload');
+    const text = await Transcriber.transcribe(file.uri, 'nl-NL');
+    await change(r.id, (x) => { x.transcript = text; x.textBy = 'iphone'; });
+  }, [change]);
+
+  const analyseAndAsk = async (r: Recording) => {
+    await runAnalysis(r);
+    if (openProposals(itemsRef.current.filter((x) => x.id === r.id)).length) { setOpenId(null); setTimeout(() => setAsking(true), 600); }
+  };
+  const decide = (o: Open, p: Proposal) => {
+    change(o.r.id, (x) => { if (x.analysis) x.analysis[o.kind][o.index] = p; }).catch((e) => Alert.alert('Opslaan mislukt', message(e)));
+  };
 
   const refresh = useCallback(async () => {
     if (running.current || !(await isSignedIn())) return;
@@ -156,19 +260,28 @@ function Main() {
     setNotice(null);
     setProgress('Verbinden met Boya');
     try {
-      const result = await sync(itemsRef.current, (list, text) => { show(list); setProgress(text); });
+      const result = await sync(itemsRef.current, aiRef.current.text === 'boya', (list, text) => { show(list); setProgress(text); });
       show(result.items);
       setEmpty(result.empty ?? null);
       last.current = Date.now();
-      let failed = 0;
-      if (aiRef.current.auto && aiReady(aiRef.current)) {
-        for (const r of result.items.filter((x) => x.transcript && !x.analysis && result.added.includes(x.id))) {
-          setProgress(`Analyseren: ${r.title}`);
-          await runAnalysis(r).catch(() => { failed++; });
+      const fresh = new Set(result.added);
+      const problems = new Set<string>();
+      if (aiRef.current.text === 'iphone') {
+        for (const r of itemsRef.current.filter((x) => x.playable && !x.textBy)) {
+          setProgress(`Uitschrijven: ${r.title}`);
+          try { await runTranscribe(r); fresh.add(r.id); } catch (e) { problems.add(`Uitschrijven mislukt: ${message(e)}`); }
         }
       }
-      if (result.failed) setNotice(`${result.failed} opname(s) zijn niet volledig opgehaald. Trek omlaag om het opnieuw te proberen.`);
-      else if (failed) setNotice(`${failed} analyse(s) zijn mislukt. Open de opname om het opnieuw te proberen.`);
+      let asked = 0;
+      if (aiRef.current.auto && aiReady(aiRef.current)) {
+        for (const r of itemsRef.current.filter((x) => x.transcript && !x.analysis && fresh.has(x.id))) {
+          setProgress(`Analyseren: ${r.title}`);
+          try { await runAnalysis(r); asked += openProposals(itemsRef.current.filter((x) => x.id === r.id)).length; } catch (e) { problems.add(`Analyse mislukt: ${message(e)}`); }
+        }
+      }
+      if (result.failed) problems.add(`${result.failed} opname(s) zijn niet volledig opgehaald. Trek omlaag om het opnieuw te proberen.`);
+      if (problems.size) setNotice([...problems].join('\n'));
+      if (asked) { setOpenId(null); setSettings(false); setTimeout(() => setAsking(true), 600); }
     } catch (e) {
       if (e instanceof Error && e.name === 'SignedOut') setSignedIn(await isSignedIn());
       setNotice(message(e));
@@ -176,13 +289,14 @@ function Main() {
       running.current = false;
       setProgress(null);
     }
-  }, [runAnalysis]);
+  }, [runAnalysis, runTranscribe]);
 
   useEffect(() => {
     (async () => {
       setAudioModeAsync({ playsInSilentMode: true }).catch(() => {});
       try {
-        const [lib, a] = await Promise.all([loadLibrary(), loadAi()]);
+        const [lib, a, log] = await Promise.all([loadLibrary(), loadAi(), loadSpend()]);
+        spendRef.current = log; setSpend(log);
         aiRef.current = a; setAi(a); show(lib);
       } catch (e) { setNotice(message(e)); }
       setSignedIn(await isSignedIn());
@@ -200,6 +314,7 @@ function Main() {
   };
   const ifIdle = (fn: () => void) => (running.current ? Alert.alert('Even wachten', 'De opnames worden nog opgehaald.') : fn());
   const open = items.find((r) => r.id === openId);
+  const todo = openProposals(items);
 
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: c.bg }} edges={['top']}>
@@ -221,6 +336,7 @@ function Main() {
           {switching && <Button quiet label="Annuleren" onPress={() => setSwitching(false)} />}
         </View>
       )}
+      {todo.length > 0 && <View style={{ paddingHorizontal: 16, paddingTop: 12 }}><Button label={todo.length === 1 ? '1 voorstel doornemen' : `${todo.length} voorstellen doornemen`} onPress={() => setAsking(true)} /></View>}
       <FlatList
         data={items} keyExtractor={(r) => r.id} contentContainerStyle={{ padding: 16, gap: 10 }}
         refreshControl={signedIn ? <RefreshControl refreshing={false} onRefresh={refresh} tintColor={c.accent} /> : undefined}
@@ -234,14 +350,17 @@ function Main() {
         renderItem={({ item }) => (
           <Pressable accessibilityRole="button" onPress={() => setOpenId(item.id)} style={({ pressed }) => [st.card, { backgroundColor: c.card, opacity: pressed ? 0.7 : 1 }]}>
             <Text numberOfLines={2} style={[st.h2, { color: c.text }]}>{item.title}</Text>
-            <Text style={{ color: c.dim }}>{date(item.recordedAt)} · {clock(item.durationSec)}{item.analysis ? ' · geanalyseerd' : ''}</Text>
+            <Text style={{ color: c.dim }}>{date(item.recordedAt)} · {clock(item.durationSec)}{item.analysis ? ' · geanalyseerd' : item.transcript ? ' · uitgeschreven' : ''}</Text>
           </Pressable>
         )} />
       <Modal visible={!!open} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setOpenId(null)}>
-        {open && <Detail item={open} ai={ai} onClose={() => setOpenId(null)} onAnalyse={runAnalysis} />}
+        {open && <Detail item={open} ai={ai} onClose={() => setOpenId(null)} onAnalyse={analyseAndAsk} onTranscribe={runTranscribe} />}
+      </Modal>
+      <Modal visible={asking} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setAsking(false)}>
+        {asking && <Proposals list={todo} onDone={decide} onClose={() => setAsking(false)} />}
       </Modal>
       <Modal visible={settings} animationType="slide" presentationStyle="pageSheet" onRequestClose={() => setSettings(false)}>
-        {settings && <Settings ai={ai} onClose={() => setSettings(false)}
+        {settings && <Settings ai={ai} spent={spentInMonth(spend)} onClose={() => setSettings(false)}
           onSave={async (s) => { await saveAi(s); aiRef.current = s; setAi(s); }}
           onSignOut={() => ifIdle(() => { signOut().catch(() => {}).finally(() => { setSignedIn(false); setSettings(false); }); })}
           onWipe={() => ifIdle(() => Alert.alert('Opnames wissen?', 'De audio, teksten en analyses verdwijnen van deze iPhone. Bij Boya blijft alles staan.', [

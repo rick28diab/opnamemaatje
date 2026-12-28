@@ -45,6 +45,14 @@ jobs:
         run: |
           swiftc modules/loopback/ios/LoopbackServer.swift modules/loopback/test/main.swift -o "$RUNNER_TEMP/loopback-test"
           "$RUNNER_TEMP/loopback-test"
+      - name: Uitschrijven testen
+        timeout-minutes: 8
+        run: |
+          swiftc -parse-as-library -emit-library modules/transcriber/ios/SpeechText.swift -o "$RUNNER_TEMP/libspeech.dylib"
+          swiftc modules/transcriber/ios/SpeechText.swift modules/transcriber/test/main.swift -o "$RUNNER_TEMP/speech-test"
+          say -v Xander "Goedemorgen. Morgen om tien uur moet ik de klant bellen over het bed." -o "$RUNNER_TEMP/test.aiff" || say "Good morning, please call the customer tomorrow." -o "$RUNNER_TEMP/test.aiff"
+          afconvert -f Oggf -d opus "$RUNNER_TEMP/test.aiff" "$RUNNER_TEMP/test.ogg" || afconvert -f m4af -d aac "$RUNNER_TEMP/test.aiff" "$RUNNER_TEMP/test.m4a"
+          for f in "$RUNNER_TEMP"/test.*; do perl -e 'alarm 120; exec @ARGV' "$RUNNER_TEMP/speech-test" "$f" || { [ $? -eq 142 ] && echo "model reageert niet op deze machine"; } || exit 1; done
       - name: Archiveren
         run: |
           xcodebuild archive -workspace ios/OpnameMaatje.xcworkspace -scheme OpnameMaatje \

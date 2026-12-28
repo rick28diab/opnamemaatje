@@ -1,10 +1,10 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { BoyaClient } from './boya';
-import { audioExtension, cleanTranscript, localTime, type Analysis } from './pure';
+import { audioExtension, cleanTranscript, localTime, normalise, type Analysis, type Spend } from './pure';
 
 export type Recording = {
   id: string; title: string; recordedAt: string; durationSec: number;
-  audio?: string; playable?: boolean; transcript?: string; boyaSummary?: string; analysis?: Analysis;
+  audio?: string; playable?: boolean; transcript?: string; textBy?: 'iphone' | 'boya'; boyaSummary?: string; analysis?: Analysis;
 };
 
 const root = new Directory(Paths.document, 'opnames');
@@ -12,8 +12,18 @@ const index = new File(root, 'index.json');
 
 export async function loadLibrary(): Promise<Recording[]> {
   root.create({ idempotent: true, intermediates: true });
-  return index.exists ? JSON.parse(await index.text()) : [];
+  const items: Recording[] = index.exists ? JSON.parse(await index.text()) : [];
+  for (const r of items) {
+    // Bestanden van voor versie 1.1: lege tekst telt als nog niet uitgeschreven.
+    if (!r.textBy) { if (r.transcript) r.textBy = 'boya'; else delete r.transcript; }
+    if (r.analysis) r.analysis = normalise(r.analysis);
+  }
+  return items;
 }
+
+const spendFile = new File(Paths.document, 'kosten.json');
+export const loadSpend = async (): Promise<Spend[]> => (spendFile.exists ? JSON.parse(await spendFile.text()) : []);
+export const saveSpend = async (log: Spend[]) => { await spendFile.write(JSON.stringify(log)); };
 export async function saveLibrary(items: Recording[]) {
   // Eerst naar een tijdelijk bestand: een afgebroken schrijfactie mag de lijst niet beschadigen.
   const tmp = new File(root, 'index.tmp');
@@ -51,7 +61,7 @@ async function transcript(client: BoyaClient, id: string): Promise<string> {
 
 export type SyncResult = { items: Recording[]; added: string[]; failed: number; empty?: string };
 
-export async function sync(current: Recording[], onProgress: (items: Recording[], text: string) => void): Promise<SyncResult> {
+export async function sync(current: Recording[], useBoyaText: boolean, onProgress: (items: Recording[], text: string) => void): Promise<SyncResult> {
   const client = new BoyaClient();
   const remote: any[] = [];
   for (let page = 1; ; page++) {
@@ -81,8 +91,11 @@ export async function sync(current: Recording[], onProgress: (items: Recording[]
     onProgress(sorted(), `Opname ${i + 1} van ${remote.length}`);
     try {
       if (!item.audio || !audioFile(item)?.exists) Object.assign(item, await downloadAudio(client, item.id));
-      if (r.hasTranscript && !item.transcript) item.transcript = await transcript(client, item.id);
-      if (r.hasSummary && !item.boyaSummary) {
+      if (useBoyaText && r.hasTranscript && !item.transcript) {
+        item.transcript = await transcript(client, item.id);
+        item.textBy = 'boya';
+      }
+      if (useBoyaText && r.hasSummary && !item.boyaSummary) {
         const s = await client.call('get_summary', { recording_id: item.id });
         item.boyaSummary = [s.summaryText, s.mainText].filter((t) => typeof t === 'string' && t.trim()).join('\n\n') || undefined;
       }

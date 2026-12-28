@@ -3,7 +3,7 @@
 Eigen iOS-app die je Boya OS-opnames ophaalt en door je eigen AI laat verwerken. Niet verbonden aan Boya.
 
 - Verbindt met de officiële, alleen-lezen Boya-koppeling (`mcp.boyaos.com`) via OAuth.  Inloggen loopt via Safari, omdat Boya's Google- en Apple-knoppen een pop-up gebruiken.
-- Haalt audio, tekst en samenvatting op zodra je de app opent. Er is bewust geen synchronisatie op de achtergrond, omdat Boya's voorwaarden continu draaiende programma's uitsluiten.
+- Haalt de audio op, schrijft die op de iPhone zelf uit (iOS 26, gratis) en stelt taken en afspraken voor die jij goedkeurt. Synchroniseert zodra je de app opent. Er is bewust geen synchronisatie op de achtergrond, omdat Boya's voorwaarden continu draaiende programma's uitsluiten.
 - De Boya OS-app blijft nodig om opnames van de recorder naar je Boya-account te sturen.
 
 ## Naar TestFlight
@@ -16,7 +16,7 @@ Eigen iOS-app die je Boya OS-opnames ophaalt en door je eigen AI laat verwerken.
 ## Eigen AI-server
 
 De app stuurt een `POST` met `Authorization: Bearer <sleutel>` en `{ id, title, recordedAt, transcript }`.
-Je server antwoordt met `{ "summary": "", "tasks": [], "events": [{ "title": "", "when": "" }], "notes": [] }`.
+Je server antwoordt met `{ "summary": "", "tasks": [{ "title": "", "date": "JJJJ-MM-DD", "time": "UU:MM" }], "events": [zelfde vorm], "notes": [] }`.
 
 ## Controleren
 

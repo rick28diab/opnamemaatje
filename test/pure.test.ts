@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { audioExtension, callbackCode, cleanTranscript, localTime, parseAnalysis, parseRpc, toolPayload } from '../src/lib/pure.ts';
+import { audioExtension, callbackCode, cleanTranscript, cost, localTime, proposalDate, spentInMonth, parseAnalysis, parseRpc, toolPayload } from '../src/lib/pure.ts';
 const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
 test('leest JSON en SSE', () => {
@@ -25,9 +25,18 @@ test('Boya-tekst en tijd', () => {
   assert.equal(localTime('2026-12-25T21:13:59+08:00'), '2026-12-25T21:13:59');
 });
 test('analyse', () => {
-  const a = parseAnalysis('```json\n{"summary":"s","tasks":["a",3],"events":[{"title":"t"}]}\n```');
-  assert.deepEqual(a, { summary: 's', tasks: ['a'], events: [{ title: 't', when: '' }], notes: [] });
+  const a = parseAnalysis('```json\n{"summary":"s","tasks":["a",3,{"title":"b","date":"2026-12-29","time":"10:00"}],"events":[{"title":"t","when":"2026-12-30 14:30"},{"title":"u","when":"ooit"}]}\n```');
+  assert.deepEqual(a, { summary: 's', tasks: [{ title: 'a' }, { title: 'b', date: '2026-12-29', time: '10:00' }], events: [{ title: 't', date: '2026-12-30', time: '14:30' }, { title: 'u' }], notes: [] });
   assert.throws(() => parseAnalysis('sorry'));
+  assert.equal(proposalDate(a.tasks[0]), null);
+  assert.equal(proposalDate(a.tasks[1])!.getHours(), 10);
+});
+test('kosten', () => {
+  assert.equal(cost('claude-sonnet-5-6', 15_000, 2_000), 0.05);
+  assert.equal(cost('claude-haiku-5-5', 10_000, 2_000), 0.002);
+  assert.equal(cost('claude-haiku-5-5', 200_000, 0), 0.1);
+  const log = [{ at: '2026-12-01T10:00:00', usd: 1 }, { at: '2026-11-30T10:00:00', usd: 5 }, { at: '2026-12-28T10:00:00', usd: 0.5 }];
+  assert.equal(spentInMonth(log, new Date(2026, 11, 28)), 1.5);
 });
 test('OAuth-callback', () => {
   assert.equal(callbackCode('x:/oauth?code=a%2Bb&state=q', 'q'), 'a+b');

@@ -2,7 +2,7 @@
   "expo": {
     "name": "OpnameMaatje",
     "slug": "opnamemaatje",
-    "version": "1.0.6",
+    "version": "1.1.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
@@ -16,6 +16,9 @@
       "supportsTablet": false,
       "config": {
         "usesNonExemptEncryption": false
+      },
+      "infoPlist": {
+        "NSSpeechRecognitionUsageDescription": "OpnameMaatje schrijft je opnames uit op deze iPhone."
       }
     },
     "plugins": [
@@ -25,6 +28,13 @@
         "expo-audio",
         {
           "microphonePermission": false
+        }
+      ],
+      [
+        "expo-calendar",
+        {
+          "calendarPermission": "OpnameMaatje zet afspraken die jij goedkeurt in je agenda.",
+          "remindersPermission": "OpnameMaatje zet taken die jij goedkeurt in Herinneringen."
         }
       ]
     ]

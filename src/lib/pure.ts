@@ -1,5 +1,7 @@
 // Pure hulpfuncties zonder native modules, zodat ze in Node te testen zijn.
-export type Analysis = { summary: string; tasks: string[]; events: { title: string; when: string }[]; notes: string[] };
+/** Een taak of afspraak die de AI voorstelt; `state` is leeg zolang je nog niet hebt gekozen. */
+export type Proposal = { title: string; date?: string; time?: string; state?: 'saved' | 'skipped' };
+export type Analysis = { summary: string; tasks: Proposal[]; events: Proposal[]; notes: string[] };
 
 /** Haalt het JSON-RPC-antwoord met dit id uit een gewone JSON-body of een SSE-stream. */
 export function parseRpc(body: string, id: number): any {
@@ -43,6 +45,24 @@ export function audioExtension(b: Uint8Array): string | null {
 
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string' && !!x.trim()) : []);
 
+function proposals(v: unknown): Proposal[] {
+  if (!Array.isArray(v)) return [];
+  return v.flatMap((x: any) => {
+    const o = typeof x === 'string' ? { title: x } : x;
+    if (typeof o?.title !== 'string' || !o.title.trim()) return [];
+    // `when` is de vorm van oudere analyses en eigen servers.
+    const when = `${o.date ?? ''} ${o.time ?? ''} ${o.when ?? ''}`;
+    const date = when.match(/\b\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/)?.[0];
+    const time = when.match(/(?:^|[\sT])((?:[01]\d|2[0-3]):[0-5]\d)/)?.[1];
+    const state = o.state === 'saved' || o.state === 'skipped' ? o.state : undefined;
+    return [{ title: o.title.trim(), ...(date && { date }), ...(date && time && { time }), ...(state && { state }) }];
+  });
+}
+
+export const normalise = (o: any): Analysis => ({
+  summary: String(o.summary ?? ''), tasks: proposals(o.tasks), events: proposals(o.events), notes: strings(o.notes),
+});
+
 /** Leest de JSON-analyse van de AI, ook als er tekst of een codeblok omheen staat. */
 export function parseAnalysis(raw: string): Analysis {
   const start = raw.indexOf('{');
@@ -50,13 +70,33 @@ export function parseAnalysis(raw: string): Analysis {
   if (start < 0 || end < start) throw new Error('De AI gaf geen bruikbaar antwoord');
   const o = JSON.parse(raw.slice(start, end + 1));
   if (typeof o.summary !== 'string') throw new Error('De AI gaf geen samenvatting');
-  return {
-    summary: o.summary,
-    tasks: strings(o.tasks),
-    events: (Array.isArray(o.events) ? o.events : []).filter((e: any) => typeof e?.title === 'string').map((e: any) => ({ title: e.title, when: String(e.when ?? '') })),
-    notes: strings(o.notes),
-  };
+  return normalise(o);
 }
+
+/** Lokale datum en tijd van een voorstel, of null zonder datum. */
+export function proposalDate(p: Proposal): Date | null {
+  if (!p.date) return null;
+  const [y, m, d] = p.date.split('-').map(Number);
+  const [h, min] = (p.time ?? '09:00').split(':').map(Number);
+  return new Date(y, m - 1, d, h, min);
+}
+
+// Dollars per miljoen tokens, van platform.claude.com (28-12-2026). Haiku is duurder boven 100.000 tokens invoer.
+export const models = {
+  'claude-haiku-5-5': { label: 'Haiku (goedkoopst)', price: (input: number) => (input > 100_000 ? [0.5, 2.5] : [0.1, 0.5]) },
+  'claude-sonnet-5-6': { label: 'Sonnet (beter)', price: () => [2, 10] },
+} as const;
+export type Model = keyof typeof models;
+
+export function cost(model: Model, input: number, output: number): number {
+  const [i, o] = models[model].price(input);
+  return (input * i + output * o) / 1e6;
+}
+export type Spend = { at: string; usd: number };
+/** Uitgaven in de maand van `now`, in lokale tijd. */
+export const spentInMonth = (log: Spend[], now = new Date()) =>
+  log.filter((x) => { const d = new Date(x.at); return d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth(); })
+    .reduce((sum, x) => sum + x.usd, 0);
 
 /** Controleert de OAuth-callback en geeft de code terug. */
 export function callbackCode(url: string, state: string): string {
