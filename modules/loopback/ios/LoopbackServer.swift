@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Kleine HTTP-server op localhost (IPv4 en IPv6) die /callback?... doorstuurt naar het adres van de app.
+/// Kleine HTTP-server op localhost (IPv4 en IPv6) die de query van /callback?... bewaart en een bedankpagina toont.
 /// Gewone sockets, zodat sluiten en opnieuw openen op dezelfde poort direct en voorspelbaar werkt.
 final class LoopbackServer: @unchecked Sendable {
   struct Failure: LocalizedError {
@@ -14,6 +14,7 @@ final class LoopbackServer: @unchecked Sendable {
   private var sources: [DispatchSourceRead] = []
   private var target = ""
   private var port: UInt16 = 0
+  private var callback: String?
 
   /// Opent een vrije poort en geeft het nummer terug.
   func start(target: String) throws -> UInt16 {
@@ -22,6 +23,7 @@ final class LoopbackServer: @unchecked Sendable {
     closeAll()
     self.target = target
     port = 0
+    callback = nil
     try openAll()
     return port
   }
@@ -33,6 +35,19 @@ final class LoopbackServer: @unchecked Sendable {
     guard port != 0 else { return }
     closeAll()
     try openAll()
+  }
+
+  /// De ontvangen query, of nil zolang er niets is.
+  func received() -> String? {
+    lock.lock()
+    defer { lock.unlock() }
+    return callback
+  }
+
+  private func store(_ query: String) {
+    lock.lock()
+    defer { lock.unlock() }
+    if port != 0 { callback = query }
   }
 
   func stop() {
@@ -108,17 +123,19 @@ final class LoopbackServer: @unchecked Sendable {
   private func accept(on fd: Int32) {
     let target = self.target
     let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: .global(qos: .userInitiated))
-    source.setEventHandler {
+    source.setEventHandler { [weak self] in
       let client = Darwin.accept(fd, nil, nil)
       guard client >= 0 else { return }
-      DispatchQueue.global(qos: .userInitiated).async { Self.serve(client, target: target) }
+      DispatchQueue.global(qos: .userInitiated).async {
+        Self.serve(client, target: target) { self?.store($0) }
+      }
     }
     source.setCancelHandler { close(fd) }
     sources.append(source)
     source.resume()
   }
 
-  private static func serve(_ client: Int32, target: String) {
+  private static func serve(_ client: Int32, target: String, onCallback: (String) -> Void) {
     defer { close(client) }
     var yes: Int32 = 1
     setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -136,7 +153,9 @@ final class LoopbackServer: @unchecked Sendable {
       if request[0] == 0x16 { return }
     }
 
-    var response = Array(reply(to: String(decoding: request, as: UTF8.self), target: target).utf8)[...]
+    let query = callbackQuery(in: String(decoding: request, as: UTF8.self))
+    if let query { onCallback(query) }
+    var response = Array(reply(found: query != nil, target: target).utf8)[...]
     while !response.isEmpty {
       let sent = response.withUnsafeBytes { send(client, $0.baseAddress, $0.count, 0) }
       guard sent > 0 else { return }
@@ -147,13 +166,22 @@ final class LoopbackServer: @unchecked Sendable {
     _ = recv(client, &chunk, chunk.count, 0)
   }
 
-  static func reply(to request: String, target: String) -> String {
+  static func callbackQuery(in request: String) -> String? {
     let parts = (request.components(separatedBy: "\r\n").first ?? "").split(separator: " ")
     let prefix = "/callback?"
-    guard parts.count == 3, parts[0] == "GET", parts[1].hasPrefix(prefix) else {
-      return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-    }
-    let query = parts[1].dropFirst(prefix.count)
-    return "HTTP/1.1 302 Found\r\nLocation: \(target)?\(query)\r\nCache-Control: no-store\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    guard parts.count == 3, parts[0] == "GET", parts[1].hasPrefix(prefix) else { return nil }
+    return String(parts[1].dropFirst(prefix.count))
+  }
+
+  static func reply(found: Bool, target: String) -> String {
+    guard found else { return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n" }
+    let page = """
+    <!doctype html><html lang="nl"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+    <title>OpnameMaatje</title>
+    <body style="font:18px -apple-system,sans-serif;margin:0;padding:64px 24px;color:#18211d;background:#f4f5f2">
+    <h1 style="font-size:26px">Bijna klaar</h1><p>Ga terug naar OpnameMaatje om het koppelen af te ronden.</p>
+    <a href="\(target)" style="display:block;text-align:center;padding:16px;border-radius:12px;background:#0b6b4f;color:#fff;text-decoration:none">Terug naar OpnameMaatje</a>
+    """
+    return "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: \(page.utf8.count)\r\nConnection: close\r\n\r\n\(page)"
   }
 }

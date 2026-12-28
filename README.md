@@ -2,7 +2,7 @@
 
 Eigen iOS-app die je Boya OS-opnames ophaalt en door je eigen AI laat verwerken. Niet verbonden aan Boya.
 
-- Verbindt met de officiële, alleen-lezen Boya-koppeling (`mcp.boyaos.com`) via OAuth.
+- Verbindt met de officiële, alleen-lezen Boya-koppeling (`mcp.boyaos.com`) via OAuth.  Inloggen loopt via Safari, omdat Boya's Google- en Apple-knoppen een pop-up gebruiken.
 - Haalt audio, tekst en samenvatting op zodra je de app opent. Er is bewust geen synchronisatie op de achtergrond, omdat Boya's voorwaarden continu draaiende programma's uitsluiten.
 - De Boya OS-app blijft nodig om opnames van de recorder naar je Boya-account te sturen.
 

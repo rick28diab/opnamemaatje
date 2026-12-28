@@ -4,7 +4,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { StatusBar } from 'expo-status-bar';
 import * as Sharing from 'expo-sharing';
 import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-audio';
-import { isSignedIn, signIn, signOut } from './src/lib/boya';
+import { isSignedIn, openBoyaLogin, signIn, signOut } from './src/lib/boya';
 import { audioFile, deleteAll, loadLibrary, saveLibrary, sync, type Recording } from './src/lib/library';
 import { aiReady, analyse, defaults, loadAi, saveAi, type AiSettings } from './src/lib/ai';
 
@@ -131,7 +131,8 @@ function Main() {
   const [openId, setOpenId] = useState<string | null>(null);
   const [settings, setSettings] = useState(false);
   const [empty, setEmpty] = useState<string | null>(null);
-  const [signingIn, setSigningIn] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+  const [switching, setSwitching] = useState(false);
   const itemsRef = useRef<Recording[]>([]);
   const aiRef = useRef(defaults);
   const running = useRef(false);
@@ -192,8 +193,10 @@ function Main() {
   }, [refresh]);
 
   const login = async () => {
-    setSigningIn(true);
-    try { if (await signIn()) { setSignedIn(true); setEmpty(null); refresh(); } } catch (e) { Alert.alert('Inloggen mislukt', message(e)); } finally { setSigningIn(false); }
+    setWaiting(true);
+    try {
+      if (await signIn()) { setWaiting(false); setSwitching(false); setSignedIn(true); setEmpty(null); refresh(); }
+    } catch (e) { setWaiting(false); Alert.alert('Koppelen mislukt', message(e)); }
   };
   const ifIdle = (fn: () => void) => (running.current ? Alert.alert('Even wachten', 'De opnames worden nog opgehaald.') : fn());
   const open = items.find((r) => r.id === openId);
@@ -207,20 +210,25 @@ function Main() {
       </View>
       {progress && <Text style={[st.status, { color: c.dim }]}>{progress}</Text>}
       {notice && <Text style={[st.status, { color: c.text }]}>{notice}</Text>}
-      {signedIn === false && (
+      {(signedIn === false || switching) && (
         <View style={{ padding: 16, gap: 12 }}>
-          <Text style={[st.body, { color: c.text }]}>Log in met je Boya OS-account. Daarna haalt de app je opnames op zodra je hem opent. De app kan bij Boya alleen lezen.</Text>
-          <Button busy={signingIn} label="Inloggen bij Boya" onPress={login} />
+          <Text style={[st.body, { color: c.text }]}>Koppel je Boya OS-account. Dat gaat in twee stappen via Safari. De app kan bij Boya alleen lezen.</Text>
+          <Text style={[st.body, { color: c.text }]}>Log eerst in op dezelfde manier als in de Boya OS-app, bijvoorbeeld met Google. Zie je daarna je opnames in Safari, kom dan hier terug.</Text>
+          <Button label="1. Inloggen bij Boya in Safari" onPress={() => openBoyaLogin().catch((e) => Alert.alert('Safari openen lukt niet', message(e)))} />
+          <Text style={[st.body, { color: c.text }]}>Geef daarna toestemming aan OpnameMaatje.</Text>
+          <Button label="2. OpnameMaatje koppelen" onPress={login} />
+          {waiting && <Text style={[st.body, { color: c.dim }]}>Wachten op Boya. Zag je in Safari dat localhost niet opent? Tik dan nog een keer op stap 2 en geef binnen een halve minuut toestemming.</Text>}
+          {switching && <Button quiet label="Annuleren" onPress={() => setSwitching(false)} />}
         </View>
       )}
       <FlatList
         data={items} keyExtractor={(r) => r.id} contentContainerStyle={{ padding: 16, gap: 10 }}
         refreshControl={signedIn ? <RefreshControl refreshing={false} onRefresh={refresh} tintColor={c.accent} /> : undefined}
-        ListEmptyComponent={signedIn && !progress ? (
+        ListEmptyComponent={signedIn && !switching && !progress ? (
           <View style={{ gap: 12 }}>
             <Text style={[st.body, { color: c.text }]}>{empty ?? (notice ? 'De opnames konden niet worden opgehaald. De reden staat hierboven.' : 'Nog geen opnames.')}</Text>
             <Button label="Opnieuw ophalen" onPress={refresh} />
-            <Button quiet busy={signingIn} label="Met ander Boya-account inloggen" onPress={login} />
+            <Button quiet label="Met ander Boya-account inloggen" onPress={() => setSwitching(true)} />
           </View>
         ) : undefined}
         renderItem={({ item }) => (

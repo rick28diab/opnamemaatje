@@ -1,13 +1,13 @@
 // Boya OS via de officiele, alleen-lezen MCP-server (OAuth 2.0 + PKCE).
 import * as Crypto from 'expo-crypto';
 import * as SecureStore from 'expo-secure-store';
-import * as WebBrowser from 'expo-web-browser';
+import { Linking } from 'react-native';
 import Loopback from '../../modules/loopback';
 import { callbackCode, parseRpc, toolPayload } from './pure';
 
 const BASE = 'https://mcp.boyaos.com';
-// Boya staat geen eigen app-adres toe als terugkeeradres, wel localhost (RFC 8252). De app vangt
-// die terugkeer zelf op en stuurt hem door naar dit adres, zodat het inlogscherm sluit.
+// Boya's Google- en Apple-knoppen openen een pop-up en die werkt alleen in Safari zelf. Daarom loopt het
+// inloggen via Safari en vangt de app de terugkeer op localhost op (RFC 8252). Dit is de link terug.
 const APP_URL = 'nl.readvanes.opnamemaatje:/oauth';
 const SCOPE = 'mcp.boyaos.com:read offline_access';
 const KEY = 'boya.session';
@@ -60,24 +60,36 @@ async function register(port: number): Promise<{ clientId: string; redirect: str
   throw new Error(`Boya weigert de aanmelding van de app ${problem}`);
 }
 
-/** Geeft false terug als de gebruiker het inlogscherm sluit. */
+export const openBoyaLogin = () => Linking.openURL('https://ai.boyaos.com/login');
+
+let attempt = 0;
+
+/** Opent Boya's toestemmingspagina in Safari en wacht op de terugkeer. Geeft false terug bij een nieuwe poging of na tien minuten. */
 export async function signIn(): Promise<boolean> {
-  const port = await Loopback.start(APP_URL);
+  const mine = ++attempt;
   try {
+    const port = await Loopback.start(APP_URL);
     const { clientId, redirect } = await register(port);
     const verifier = random();
     const state = random();
     const challenge = b64url(await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }));
-    const url = `${BASE}/oauth2/authorize?${form({
+    if (mine !== attempt) return false;
+    await Linking.openURL(`${BASE}/oauth2/authorize?${form({
       response_type: 'code', client_id: clientId, redirect_uri: redirect, scope: SCOPE,
       state, code_challenge: challenge, code_challenge_method: 'S256', resource: BASE,
-    })}`;
-    const result = await WebBrowser.openAuthSessionAsync(url, APP_URL, { preferEphemeralSession: true }); // altijd zelf het account kiezen
-    if (result.type !== 'success') return false;
-    await token(clientId, { grant_type: 'authorization_code', code: callbackCode(result.url, state), redirect_uri: redirect, code_verifier: verifier });
-    return true;
+    })}`);
+    const until = Date.now() + 600_000;
+    while (mine === attempt && Date.now() < until) {
+      const query = await Loopback.received();
+      if (query && mine === attempt) {
+        await token(clientId, { grant_type: 'authorization_code', code: callbackCode(`?${query}`, state), redirect_uri: redirect, code_verifier: verifier });
+        return true;
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    return false;
   } finally {
-    Loopback.stop().catch(() => {});
+    if (mine === attempt) Loopback.stop().catch(() => {});
   }
 }
 
