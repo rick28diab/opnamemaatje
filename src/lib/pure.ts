@@ -1,6 +1,6 @@
 // Pure hulpfuncties zonder native modules, zodat ze in Node te testen zijn.
 /** Een taak of afspraak die de AI voorstelt; `state` is leeg zolang je nog niet hebt gekozen. */
-export type Proposal = { title: string; date?: string; time?: string; state?: 'saved' | 'skipped' };
+export type Proposal = { title: string; date?: string; time?: string; asked?: boolean; state?: 'saved' | 'skipped' };
 export type Analysis = { summary: string; tasks: Proposal[]; events: Proposal[]; notes: string[] };
 
 /** Haalt het JSON-RPC-antwoord met dit id uit een gewone JSON-body of een SSE-stream. */
@@ -55,7 +55,7 @@ function proposals(v: unknown): Proposal[] {
     const date = when.match(/\b\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])\b/)?.[0];
     const time = when.match(/(?:^|[\sT])((?:[01]\d|2[0-3]):[0-5]\d)/)?.[1];
     const state = o.state === 'saved' || o.state === 'skipped' ? o.state : undefined;
-    return [{ title: o.title.trim(), ...(date && { date }), ...(date && time && { time }), ...(state && { state }) }];
+    return [{ title: o.title.trim(), ...(date && { date }), ...(date && time && { time }), ...(o.asked === true && { asked: true }), ...(state && { state }) }];
   });
 }
 
@@ -79,6 +79,14 @@ export function proposalDate(p: Proposal): Date | null {
   const [y, m, d] = p.date.split('-').map(Number);
   const [h, min] = (p.time ?? '09:00').split(':').map(Number);
   return new Date(y, m - 1, d, h, min);
+}
+
+/** Alleen wat je in de opname zelf vroeg gaat zonder tik door, en een afspraak alleen met een datum vanaf vandaag. */
+export function mayAutoSave(kind: 'tasks' | 'events', p: Proposal, now = new Date()): boolean {
+  if (!p.asked || p.state) return false;
+  const d = proposalDate(p);
+  if (!d) return kind === 'tasks';
+  return d >= new Date(now.getFullYear(), now.getMonth(), now.getDate());
 }
 
 // Dollars per miljoen tokens, van platform.claude.com (28-12-2026). Haiku is duurder boven 100.000 tokens invoer.

@@ -7,7 +7,7 @@ import { setAudioModeAsync, useAudioPlayer, useAudioPlayerStatus } from 'expo-au
 import { isSignedIn, openBoyaLogin, signIn, signOut } from './src/lib/boya';
 import Transcriber from './modules/transcriber';
 import { saveEvent, saveTask } from './src/lib/capture';
-import { models, proposalDate, spentInMonth, type Model, type Proposal, type Spend } from './src/lib/pure';
+import { mayAutoSave, models, proposalDate, spentInMonth, type Model, type Proposal, type Spend } from './src/lib/pure';
 import { audioFile, deleteAll, loadLibrary, loadSpend, saveLibrary, saveSpend, sync, type Recording } from './src/lib/library';
 import { aiReady, analyse, defaults, loadAi, saveAi, type AiSettings } from './src/lib/ai';
 
@@ -65,11 +65,11 @@ function ProposalCard({ o, onDone }: { o: Open; onDone: (o: Open, p: Proposal) =
   const c = useTheme();
   const [title, setTitle] = useState(o.p.title);
   const [busy, setBusy] = useState(false);
-  const save = async () => {
+  const save = async (where: 'agenda' | 'herinneringen') => {
     const p = { ...o.p, title: title.trim() || o.p.title };
     setBusy(true);
     try {
-      if (o.kind === 'tasks') await saveTask(p, o.r.title);
+      if (where === 'herinneringen') await saveTask(p, o.r.title);
       else if (!(await saveEvent(p, o.r.title))) return;
       onDone(o, { ...p, state: 'saved' });
     } catch (e) { Alert.alert('Vastleggen mislukt', message(e)); } finally { setBusy(false); }
@@ -78,8 +78,9 @@ function ProposalCard({ o, onDone }: { o: Open; onDone: (o: Open, p: Proposal) =
     <View style={[st.card, { backgroundColor: c.card }]}>
       <Text style={{ color: c.dim }}>{o.kind === 'tasks' ? 'Taak' : 'Afspraak'} uit {o.r.title}</Text>
       <TextInput accessibilityLabel="Titel" multiline value={title} onChangeText={setTitle} style={[st.input, { color: c.text, borderColor: c.line, backgroundColor: c.bg }]} />
-      <Text style={{ color: c.text }}>{when(o.p) || (o.kind === 'tasks' ? 'Zonder datum' : 'Geen datum genoemd, kies die in het agendascherm')}</Text>
-      <Button busy={busy} label={o.kind === 'tasks' ? 'In Herinneringen zetten' : 'In Agenda zetten'} onPress={save} />
+      <Text style={{ color: c.text }}>{when(o.p) || ('Geen datum genoemd. Voor je agenda kies je die in het volgende scherm.')}</Text>
+      <Button busy={busy} label="In mijn agenda zetten" onPress={() => save('agenda')} />
+      {o.kind === 'tasks' && <Button quiet busy={busy} label="In Herinneringen zetten" onPress={() => save('herinneringen')} />}
       <Button quiet label="Overslaan" onPress={() => onDone(o, { ...o.p, state: 'skipped' })} />
     </View>
   );
@@ -181,6 +182,10 @@ function Settings({ ai, spent, onSave, onClose, onSignOut, onWipe }: { ai: AiSet
             <Text style={[st.body, { color: c.text, flex: 1 }]}>Nieuwe opnames meteen analyseren</Text>
             <Switch accessibilityLabel="Nieuwe opnames meteen analyseren" value={s.auto} onValueChange={(auto) => set({ auto })} trackColor={{ true: c.accent }} />
           </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <Text style={[st.body, { color: c.text, flex: 1 }]}>Meteen vastleggen als ik er in de opname om vraag</Text>
+            <Switch accessibilityLabel="Meteen vastleggen als ik er in de opname om vraag" value={s.onRequest} onValueChange={(onRequest) => set({ onRequest })} trackColor={{ true: c.accent }} />
+          </View>
           <Text style={{ color: c.dim }}>Bij een analyse gaat de tekst van de opname naar {s.mode === 'claude' ? 'Anthropic' : 'jouw server'}. De sleutel staat in de sleutelhanger van deze iPhone.</Text>
         </Section>
         <Button label="Opslaan" onPress={save} />
@@ -226,6 +231,7 @@ function Main() {
 
   const runAnalysis = useCallback(async (r: Recording) => {
     const s = aiRef.current;
+    const first = !r.analysis;
     if (s.mode === 'claude' && spentInMonth(spendRef.current) >= s.budget) throw new Error(`Je maandlimiet van ${money(s.budget)} is bereikt. Je kunt die verhogen bij Instellingen.`);
     const analysis = await analyse(r, s, (usd) => {
       spendRef.current = [...spendRef.current, { at: new Date().toISOString(), usd }];
@@ -237,6 +243,19 @@ function Main() {
       for (const kind of ['tasks', 'events'] as Kind[]) for (const p of analysis[kind]) p.state = x.analysis?.[kind].find((q) => q.title === p.title)?.state;
       x.analysis = analysis;
     });
+    if (!first || !s.onRequest) return [];
+    // Bij opnieuw analyseren nooit automatisch, anders kan iets dubbel in de agenda komen.
+    const saved: string[] = [];
+    for (const kind of ['tasks', 'events'] as Kind[]) for (const [i, p] of analysis[kind].entries()) {
+      if (!mayAutoSave(kind, p)) continue;
+      try {
+        const where = kind === 'events' ? await saveEvent(p, r.title) : (await saveTask(p, r.title), 'Herinneringen');
+        if (!where) continue;
+        await change(r.id, (x) => { if (x.analysis) x.analysis[kind][i] = { ...p, state: 'saved' }; });
+        saved.push(`${p.title}${p.date ? `, ${when(p)}` : ''} (${where})`);
+      } catch { /* blijft als voorstel staan, daar zie je de reden */ }
+    }
+    return saved;
   }, [change]);
 
   const runTranscribe = useCallback(async (r: Recording) => {
@@ -247,8 +266,11 @@ function Main() {
   }, [change]);
 
   const analyseAndAsk = async (r: Recording) => {
-    await runAnalysis(r);
-    if (openProposals(itemsRef.current.filter((x) => x.id === r.id)).length) { setOpenId(null); setTimeout(() => setAsking(true), 600); }
+    const saved = await runAnalysis(r);
+    const ask = () => { if (openProposals(itemsRef.current.filter((x) => x.id === r.id)).length) { setOpenId(null); setTimeout(() => setAsking(true), 600); } };
+    // Een melding en een nieuw scherm tegelijk gaat mis op iOS, dus pas verder na OK.
+    if (saved.length) Alert.alert('Vastgelegd zoals je vroeg', saved.join('\n'), [{ text: 'OK', onPress: ask }]);
+    else ask();
   };
   const decide = (o: Open, p: Proposal) => {
     change(o.r.id, (x) => { if (x.analysis) x.analysis[o.kind][o.index] = p; }).catch((e) => Alert.alert('Opslaan mislukt', message(e)));
@@ -273,13 +295,15 @@ function Main() {
         }
       }
       let asked = 0;
+      const saved: string[] = [];
       if (aiRef.current.auto && aiReady(aiRef.current)) {
         for (const r of itemsRef.current.filter((x) => x.transcript && !x.analysis && fresh.has(x.id))) {
           setProgress(`Analyseren: ${r.title}`);
-          try { await runAnalysis(r); asked += openProposals(itemsRef.current.filter((x) => x.id === r.id)).length; } catch (e) { problems.add(`Analyse mislukt: ${message(e)}`); }
+          try { saved.push(...await runAnalysis(r)); asked += openProposals(itemsRef.current.filter((x) => x.id === r.id)).length; } catch (e) { problems.add(`Analyse mislukt: ${message(e)}`); }
         }
       }
       if (result.failed) problems.add(`${result.failed} opname(s) zijn niet volledig opgehaald. Trek omlaag om het opnieuw te proberen.`);
+      if (saved.length) problems.add(`Vastgelegd zoals je vroeg: ${saved.join('; ')}`);
       if (problems.size) setNotice([...problems].join('\n'));
       if (asked) { setOpenId(null); setSettings(false); setTimeout(() => setAsking(true), 600); }
     } catch (e) {

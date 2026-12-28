@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { audioExtension, callbackCode, cleanTranscript, cost, localTime, proposalDate, spentInMonth, parseAnalysis, parseRpc, toolPayload } from '../src/lib/pure.ts';
+import { audioExtension, callbackCode, cleanTranscript, cost, localTime, mayAutoSave, proposalDate, spentInMonth, parseAnalysis, parseRpc, toolPayload } from '../src/lib/pure.ts';
 const bytes = (s: string) => Uint8Array.from(s, (c) => c.charCodeAt(0));
 
 test('leest JSON en SSE', () => {
@@ -42,4 +42,14 @@ test('OAuth-callback', () => {
   assert.equal(callbackCode('x:/oauth?code=a%2Bb&state=q', 'q'), 'a+b');
   assert.throws(() => callbackCode('x:/oauth?code=a&state=z', 'q'), /controlecode/);
   assert.throws(() => callbackCode('x:/oauth?error=access_denied&state=q', 'q'), /access_denied/);
+});
+test('alleen op verzoek zelf vastleggen', () => {
+  const now = new Date(2026, 11, 28, 20);
+  assert.equal(mayAutoSave('events', { title: 'a', date: '2026-12-28', asked: true }, now), true);
+  assert.equal(mayAutoSave('events', { title: 'a', date: '2026-12-27', asked: true }, now), false);
+  assert.equal(mayAutoSave('events', { title: 'a', asked: true }, now), false);
+  assert.equal(mayAutoSave('tasks', { title: 'a', asked: true }, now), true);
+  assert.equal(mayAutoSave('events', { title: 'a', date: '2026-12-29' }, now), false);
+  assert.equal(mayAutoSave('events', { title: 'a', date: '2026-12-29', asked: true, state: 'skipped' }, now), false);
+  assert.equal(parseAnalysis('{"summary":"s","tasks":[{"title":"x","asked":true},{"title":"y","asked":"ja"}]}').tasks.filter((t) => t.asked).length, 1);
 });
