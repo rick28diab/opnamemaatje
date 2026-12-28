@@ -60,7 +60,10 @@ async function register(port: number): Promise<{ clientId: string; redirect: str
   throw new Error(`Boya weigert de aanmelding van de app ${problem}`);
 }
 
-export const openBoyaLogin = () => Linking.openURL('https://ai.boyaos.com/login');
+// Boya's Google-login loopt vast in Chrome op iOS. x-safari-https opent altijd Safari; lukt dat niet, dan de standaardbrowser.
+const openSafari = (url: string) => Linking.openURL(`x-safari-${url}`).catch(() => Linking.openURL(url));
+
+export const openBoyaLogin = () => openSafari('https://ai.boyaos.com/login');
 
 let attempt = 0;
 
@@ -74,7 +77,7 @@ export async function signIn(): Promise<boolean> {
     const state = random();
     const challenge = b64url(await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, verifier, { encoding: Crypto.CryptoEncoding.BASE64 }));
     if (mine !== attempt) return false;
-    await Linking.openURL(`${BASE}/oauth2/authorize?${form({
+    await openSafari(`${BASE}/oauth2/authorize?${form({
       response_type: 'code', client_id: clientId, redirect_uri: redirect, scope: SCOPE,
       state, code_challenge: challenge, code_challenge_method: 'S256', resource: BASE,
     })}`);
